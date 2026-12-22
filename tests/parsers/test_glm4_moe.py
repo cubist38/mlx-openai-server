@@ -73,5 +73,25 @@ def test_glm4_moe_reasoning_and_tool_parsing_streaming() -> None:
     assert json.loads(complete_tool_call["tool_calls"][0]["arguments"]) == {"city": "Tokyo"}
 
 
+def test_glm4_moe_tool_call_without_arguments() -> None:
+    """Parse a complete call without arguments as an empty JSON object."""
+    parser = GLM4MoEToolParser()
+
+    result = parser.extract_tool_calls("<tool_call>status</tool_call>")
+
+    assert result == {"tool_calls": [{"name": "status", "arguments": "{}"}]}
+
+
+def test_glm4_moe_streaming_tool_call_without_arguments() -> None:
+    """Wait for the closing tag before emitting a call without arguments."""
+    parser = GLM4MoEToolParser()
+
+    assert parser.extract_tool_calls_streaming("<tool_call>status") == (None, False)
+    result, is_complete = parser.extract_tool_calls_streaming("</tool_call>")
+
+    assert is_complete
+    assert result == {"tool_calls": [{"name": "status", "arguments": "{}"}]}
+
+
 if __name__ == "__main__":
     test_glm4_moe_reasoning_and_tool_parsing_streaming()

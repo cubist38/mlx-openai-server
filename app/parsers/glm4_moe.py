@@ -77,6 +77,7 @@ class GLM4MoEToolParser(AbstractToolParser):
         dict[str, list] | None
             Dictionary with 'tool_calls' key containing list of parsed tool calls,
             or None if no tool calls found. Each tool call has 'name' and 'arguments'.
+            Calls without arguments use an empty JSON object.
         """
         matches = self.func_call_regex.findall(model_output)
         if not matches:
@@ -85,7 +86,7 @@ class GLM4MoEToolParser(AbstractToolParser):
         for match in matches:
             tc_detail = self.func_detail_regex.search(match)
             tc_name = tc_detail.group(1)
-            tc_args = tc_detail.group(2)
+            tc_args = tc_detail.group(2) or ""
             pairs = self.func_arg_regex.findall(tc_args)
             arg_dct = {}
             for key, value in pairs:
