@@ -21,8 +21,10 @@ class FunctionGemmaToolParser(AbstractToolParser):
         super().__init__(tool_open=tool_open, tool_close=tool_close)
         # Regex patterns
         self.tool_call_regex = re.compile(
-            r"<start_function_call>call:(\w+)\{(.*?)\}<end_function_call>"
-            r"|<start_function_call>call:(\w+)\{(.*)",
+            r"<start_function_call>call:(\w+)\{"
+            r"((?:<escape>(?:(?!<escape>).)*<escape>"
+            r"|(?!<escape>|<(?:start|end)_function_call>).)*?)"
+            r"\}<end_function_call>",
             re.DOTALL,
         )
         self.arg_regex = re.compile(
@@ -40,17 +42,15 @@ class FunctionGemmaToolParser(AbstractToolParser):
 
         Returns
         -------
-        dict[str, list] | None
-            Dictionary with 'tool_calls' key containing list of parsed tool calls,
-            or None if no tool calls found. Each tool call has 'name' and 'arguments'.
+        dict
+            Complete tool calls under 'tool_calls', each with 'name' and 'arguments'.
+            If no complete calls are found, the original output is returned under 'content'.
         """
         matches = self.tool_call_regex.findall(model_output)
         if not matches:
             return {"content": model_output}
         tool_calls = []
-        for match in matches:
-            function_name = match[0]
-            args_str = match[1]
+        for function_name, args_str in matches:
             args_matches = self.arg_regex.findall(args_str)
             args_dict = dict(args_matches)
             tool_calls.append({"name": function_name, "arguments": json.dumps(args_dict)})
