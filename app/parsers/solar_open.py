@@ -69,15 +69,23 @@ class SolarOpenToolParser(AbstractToolParser):
         dict[str, list] | None
             Dictionary with 'content' or 'tool_calls' key, or None if parsing fails.
         """
+        result, _ = self._extract_tool_calls(model_output)
+        return result
+
+    def _extract_tool_calls(
+        self, model_output: str, *, retain_incomplete: bool = False
+    ) -> tuple[dict[str, list] | None, str]:
+        """Parse complete frames and optionally return an unfinished frame for streaming."""
         # Check for content response first
         content_idx = model_output.find(self.content_response_token)
         if content_idx != -1:
             content = model_output[content_idx + len(self.content_response_token) :]
-            return {"content": content}
+            return {"content": content}, ""
 
         # Parse tool calls
         tool_calls = []
         remaining_output = model_output
+        consumed_frame = False
 
         while self.tool_open in remaining_output:
             tool_call_open_idx = remaining_output.find(self.tool_open)
@@ -87,6 +95,17 @@ class SolarOpenToolParser(AbstractToolParser):
 
             # Validate all required tokens were found
             if tool_call_name_idx == -1 or tool_call_args_idx == -1 or tool_call_close_idx == -1:
+                if (
+                    retain_incomplete
+                    and self.tool_close
+                    not in remaining_output[tool_call_open_idx + len(self.tool_open) :]
+                ):
+                    if not consumed_frame:
+                        return None, model_output
+                    return {
+                        "tool_calls": tool_calls,
+                        "content": remaining_output[:tool_call_open_idx] or None,
+                    }, remaining_output[tool_call_open_idx:]
                 logger.warning(
                     f"Malformed tool call in output, missing required tokens: {remaining_output[:100]}"
                 )
@@ -110,14 +129,17 @@ class SolarOpenToolParser(AbstractToolParser):
 
             # Move past this tool call
             remaining_output = remaining_output[tool_call_close_idx + len(self.tool_close) :]
+            consumed_frame = True
 
         return {
             "tool_calls": tool_calls,
             "content": remaining_output or None,
-        }
+        }, ""
 
     def extract_tool_calls_streaming(self, chunk: str) -> tuple[dict[str, list] | str | None, bool]:
         """Extract tool calls from streaming chunks.
+
+        Retain an unfinished trailing call once its opening delimiter is complete.
 
         Parameters
         ----------
@@ -153,11 +175,12 @@ class SolarOpenToolParser(AbstractToolParser):
         # If in tool call state, buffer until we have complete tool call(s)
         if self.state == SolarOpenToolState.FOUND_TOOL_CALL:
             if self.tool_close in self.buffer:
-                # We have at least one complete tool call
-                result = self.extract_tool_calls(self.buffer)
-                self.buffer = ""
-                self.state = SolarOpenToolState.NORMAL
-                return result, True
+                result, pending = self._extract_tool_calls(self.buffer, retain_incomplete=True)
+                if result is not None:
+                    # We have at least one complete tool call
+                    self.buffer = pending
+                    self.state = SolarOpenToolState.NORMAL
+                    return result, True
             # Still buffering
             return None, False
 
