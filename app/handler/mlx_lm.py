@@ -1366,6 +1366,7 @@ class MLXLMHandler:
             input_ids=ctx.rest_input_ids,
             prompt_cache=ctx.cache,
             stream=False,
+            cancel_event=threading.Event(),
             **request_data,
         )
 

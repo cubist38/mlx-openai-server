@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 from loguru import logger
@@ -490,7 +492,13 @@ class MLX_LM:
                     mx.clear_cache()
 
     def __call__(
-        self, input_ids: list[int], prompt_cache: list[Any] = None, stream: bool = False, **kwargs
+        self,
+        input_ids: list[int],
+        prompt_cache: list[Any] | None = None,
+        stream: bool = False,
+        *,
+        cancel_event: threading.Event | None = None,
+        **kwargs: Any,
     ) -> CompletionResponse | Generator[GenerationResponse, None, None]:
         """Generate text response from the model.
 
@@ -502,6 +510,8 @@ class MLX_LM:
             Pre-computed prompt cache for faster inference.
         stream : bool, optional
             Whether to stream the response, by default ``False``.
+        cancel_event : threading.Event, optional
+            Stop non-streaming decoding at the next token boundary when set.
         **kwargs
             Additional generation parameters (temperature, max_tokens, etc.)
             and optional checkpoint control parameters:
@@ -516,6 +526,11 @@ class MLX_LM:
         -------
         CompletionResponse | Generator[GenerationResponse, None, None]
             Complete response or streaming generator.
+
+        Raises
+        ------
+        asyncio.CancelledError
+            If the caller cancels non-streaming generation during decoding.
         """
         checkpoint_position: int | None = kwargs.pop("checkpoint_position", None)
         checkpoint_callback = kwargs.pop("checkpoint_callback", None)
@@ -619,6 +634,9 @@ class MLX_LM:
         tokens = []
         final_chunk = None
         for chunk in stream_response:
+            if cancel_event is not None and cancel_event.is_set():
+                stream_response.close()
+                raise asyncio.CancelledError
             text += chunk.text
             tokens.append(chunk.token)
             if chunk.finish_reason:

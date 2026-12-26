@@ -117,13 +117,48 @@ class InferenceWorker:
             else:
                 self._failed += 1
 
-    async def submit(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Run func on the worker thread; await its result. Raises QueueFull, TimeoutError, or func's exception."""
+    async def submit(
+        self,
+        func: Callable[..., Any],
+        *args: Any,
+        cancel_event: threading.Event | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Run a callable on the worker and skip abandoned work still in the queue.
+
+        Parameters
+        ----------
+        func : callable
+            Blocking operation to run on the worker.
+        *args, **kwargs
+            Arguments forwarded to the operation.
+        cancel_event : threading.Event, optional
+            A per-request event forwarded to cooperative operations as
+            ``cancel_event`` and set on timeout or cancellation.
+
+        Returns
+        -------
+        Any
+            The operation's result. Its exceptions propagate to the caller.
+
+        Raises
+        ------
+        asyncio.QueueFull
+            If there is no space in the queue.
+        TimeoutError
+            If the operation exceeds the configured timeout.
+        """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[Any] = loop.create_future()
+        if cancel_event is None:
+            cancel_event = threading.Event()
+        else:
+            kwargs["cancel_event"] = cancel_event
 
         def _work() -> None:
             try:
+                if cancel_event.is_set():
+                    raise asyncio.CancelledError
                 out = func(*args, **kwargs)
                 loop.call_soon_threadsafe(_resolve_future, future, out, None)
                 self._record(True)
@@ -139,6 +174,9 @@ class InferenceWorker:
             return await asyncio.wait_for(future, timeout=self._timeout)
         except TimeoutError:
             raise TimeoutError(f"Inference timed out after {self._timeout}s")
+        finally:
+            if future.cancelled():
+                cancel_event.set()
 
     def submit_stream(
         self,
