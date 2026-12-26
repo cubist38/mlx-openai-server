@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+import asyncio
+from contextlib import contextmanager, nullcontext
 import threading
 import types
 from typing import Any
@@ -49,3 +50,48 @@ async def test_submit_runs_inside_worker_thread_local_stream(
 
     assert result is True
     assert worker._stream is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_submission_is_skipped_in_queue() -> None:
+    """A cancelled request must not run when the worker reaches it."""
+    worker = InferenceWorker()
+    ran = threading.Event()
+    pending = asyncio.create_task(worker.submit(ran.set))
+    await asyncio.sleep(0)
+    assert worker.get_stats()["queue_size"] == 1
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+
+    worker.start()
+    try:
+        assert await worker.submit(lambda: "next") == "next"
+        assert not ran.is_set()
+    finally:
+        worker.stop()
+
+
+@pytest.mark.asyncio
+async def test_submit_timeout_releases_running_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A timeout should signal the running call and free the worker for a retry."""
+    worker = InferenceWorker(timeout=0.25)
+    monkeypatch.setattr(worker, "_create_stream_context", lambda: nullcontext)
+    started = threading.Event()
+    cancelled = threading.Event()
+
+    def generate(*, cancel_event: threading.Event) -> None:
+        """Wait for the caller to give up, with a bound for test failures."""
+        started.set()
+        cancel_event.wait(timeout=2)
+
+    worker.start()
+    try:
+        with pytest.raises(TimeoutError, match="Inference timed out"):
+            await worker.submit(generate, cancel_event=cancelled)
+        assert started.is_set()
+        assert cancelled.is_set()
+        assert await worker.submit(lambda: "retry") == "retry"
+    finally:
+        cancelled.set()
+        worker.stop()

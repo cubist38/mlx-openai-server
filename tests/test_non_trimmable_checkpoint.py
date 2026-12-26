@@ -7,9 +7,12 @@ checkpoint prefill path that enables cache reuse on models where
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Generator
 import importlib
 from pathlib import Path
 import sys
+import threading
 import types
 from typing import Any
 from unittest.mock import Mock
@@ -379,6 +382,27 @@ class TestModelCheckpointPrefill:
         model._prefill_cache = Mock()
 
         return model, fake_generate
+
+    def test_cancelled_decode_closes_generator(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Stop at the next token boundary without returning a partial completion."""
+        model, generation = self._make_model(monkeypatch)
+        cancelled = threading.Event()
+        closed = threading.Event()
+
+        def chunks() -> Generator[object, None, None]:
+            """Cancel while the next token is being generated."""
+            try:
+                yield generation.GenerationResponse("one", 1)
+                cancelled.set()
+                yield generation.GenerationResponse("two", 2)
+                pytest.fail("generation continued after cancellation")
+            finally:
+                closed.set()
+
+        generation.stream_generate.return_value = chunks()
+        with pytest.raises(asyncio.CancelledError):
+            model(input_ids=[42], cancel_event=cancelled)
+        assert closed.is_set()
 
     def test_prefill_called_with_correct_prefix(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """``_prefill_cache`` receives exactly the prefix tokens up to checkpoint_position."""

@@ -2,6 +2,7 @@ import asyncio
 import base64
 import gc
 from http import HTTPStatus
+import threading
 import time
 from typing import Any
 
@@ -604,6 +605,7 @@ class MLXVLMHandler:
                     self.model,
                     prompt=input_prompt,
                     stream=False,
+                    cancel_event=threading.Event(),
                     verbose=self.debug,
                     **model_params,
                 )

@@ -1,6 +1,8 @@
+import asyncio
 from collections.abc import Generator
 from dataclasses import dataclass
 import os
+import threading
 from typing import Any
 
 import mlx.core as mx
@@ -313,21 +315,36 @@ class MLX_VLM:
         return self._to_mlx_inputs(inputs)
 
     def __call__(
-        self, prompt: str, stream: bool = False, **kwargs
+        self,
+        prompt: str,
+        stream: bool = False,
+        *,
+        cancel_event: threading.Event | None = None,
+        **kwargs: Any,
     ) -> CompletionResponse | Generator[str, None, None]:
-        """
-        Generate text response from images and messages.
+        """Generate text from images and messages.
 
-        Args:
-            prompt (str): The input prompt text.
-            stream (bool, optional): Whether to stream the response. Defaults to False.
-            **kwargs: Additional model parameters (temperature, max_tokens, etc.)
-                - schema (dict, optional): JSON schema for structured output generation.
+        Parameters
+        ----------
+        prompt : str
+            The input prompt text.
+        stream : bool, optional
+            Whether to stream the response, by default ``False``.
+        cancel_event : threading.Event, optional
+            Stop non-streaming decoding at the next token boundary when set.
+        **kwargs
+            Additional model parameters (temperature, max_tokens, etc.)
+            and optional JSON ``schema`` for structured output generation.
 
-        Returns:
-            Union[CompletionResponse, Generator[str, None, None]]:
-                - If stream=False: Complete response as CompletionResponse
-                - If stream=True: Generator yielding response chunks
+        Returns
+        -------
+        CompletionResponse | Generator[str, None, None]
+            Complete response or streaming generator.
+
+        Raises
+        ------
+        asyncio.CancelledError
+            If the caller cancels non-streaming generation during decoding.
         """
 
         def _get(key, default):
@@ -388,6 +405,9 @@ class MLX_VLM:
         final_chunk = None
 
         for chunk in response_generator:
+            if cancel_event is not None and cancel_event.is_set():
+                response_generator.close()
+                raise asyncio.CancelledError
             if chunk and chunk.text:
                 text += chunk.text
                 tokens.append(chunk.token)
